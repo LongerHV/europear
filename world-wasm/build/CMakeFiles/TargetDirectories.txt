@@ -1,0 +1,3 @@
+/home/runner/work/europear/europear/processor/world-wasm/build/CMakeFiles/world_wasm.dir
+/home/runner/work/europear/europear/processor/world-wasm/build/CMakeFiles/edit_cache.dir
+/home/runner/work/europear/europear/processor/world-wasm/build/CMakeFiles/rebuild_cache.dir
