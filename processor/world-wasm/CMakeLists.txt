@@ -19,6 +19,7 @@ target_include_directories(world_wasm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/World/
 set_target_properties(world_wasm PROPERTIES
     LINK_FLAGS "\
         -s WASM=1 \
+        -s EXPORTED_FUNCTIONS=['_malloc','_free','_teto_analyse','_teto_get_frame_count'] \
         -s EXPORTED_RUNTIME_METHODS=['cwrap','getValue','setValue','HEAPF64','HEAP16'] \
         -s ALLOW_MEMORY_GROWTH=1 \
         -s INITIAL_MEMORY=67108864 \

@@ -6,7 +6,7 @@
  *                      preutteranceMs, overlapMs }
  * Skips comment lines (starting with //) and blank lines.
  */
-export function parseOto(text) {
+function parseOto(text) {
   const entries = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -37,7 +37,7 @@ export function parseOto(text) {
  * which is the steady-state portion of the phoneme best suited for
  * spectral analysis.
  */
-export function stableRegion(entry, sampleRate) {
+function stableRegion(entry, sampleRate) {
   const startMs = entry.offsetMs + entry.consonantMs;
   // preutterance is measured from offset
   const endMs   = entry.offsetMs + entry.preutteranceMs;

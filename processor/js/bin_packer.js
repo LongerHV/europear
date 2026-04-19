@@ -1,5 +1,4 @@
 // js/bin_packer.js
-import { parseOto, stableRegion } from './oto_parser.js';
 
 const MAGIC            = 'TETO';
 const VERSION          = 1;
@@ -33,7 +32,7 @@ function selectFrames(totalFrames, count = MAX_FRAMES) {
  * @param {number} voicebankType  0 = CV, 1 = VCV
  * @returns {ArrayBuffer}
  */
-export function packBin(phonemes, voicebankType) {
+function packBin(phonemes, voicebankType) {
   const count = phonemes.length;
 
   /* Calculate data section size */
@@ -115,7 +114,7 @@ export function packBin(phonemes, voicebankType) {
 /**
  * Validate a .bin ArrayBuffer. Returns { ok: boolean, error?: string }.
  */
-export function validateBin(buf) {
+function validateBin(buf) {
   if (buf.byteLength < HEADER_BYTES) return { ok: false, error: 'too small' };
   const view = new DataView(buf);
   const magic = String.fromCharCode(
