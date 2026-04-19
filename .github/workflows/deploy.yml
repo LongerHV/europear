@@ -1,0 +1,25 @@
+name: Deploy processor to GitHub Pages
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'processor/**'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/deploy.yml'
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - uses: DeterminateSystems/nix-installer-action@v14
+
+      - name: Build WORLD WASM
+        run: nix develop --command bash processor/world-wasm/build.sh
+
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./processor

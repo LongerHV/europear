@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Teto Voicebank Processor</title>
+  <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="world_wasm.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0f0f13;
+      color: #e0e0e0;
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    p.sub { color: #888; font-size: 0.875rem; margin-top: 0; margin-bottom: 2rem; }
+    #drop-zone {
+      border: 2px dashed #444;
+      border-radius: 12px;
+      padding: 3rem 4rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      width: 100%;
+      max-width: 520px;
+    }
+    #drop-zone.drag-over {
+      border-color: #a78bfa;
+      background: #1a1a2e;
+    }
+    #drop-zone p { margin: 0.25rem 0; color: #aaa; font-size: 0.9rem; }
+    #drop-zone input[type=file] { display: none; }
+    .btn {
+      margin-top: 1.5rem;
+      padding: 0.6rem 1.5rem;
+      border: none;
+      border-radius: 8px;
+      background: #7c3aed;
+      color: #fff;
+      font-size: 1rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #6d28d9; }
+    .btn:disabled { background: #3b3b3b; cursor: not-allowed; }
+    .progress {
+      margin-top: 1.5rem;
+      width: 100%;
+      max-width: 520px;
+      font-size: 0.875rem;
+      color: #a78bfa;
+    }
+    .progress-bar-wrap {
+      background: #2a2a2a;
+      border-radius: 4px;
+      height: 6px;
+      margin-top: 0.5rem;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      background: #7c3aed;
+      transition: width 0.1s linear;
+    }
+    .error { color: #f87171; margin-top: 1rem; font-size: 0.875rem; }
+    .done { color: #4ade80; margin-top: 1rem; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <div x-data="app()" x-init="init()">
+    <h1>Teto Voicebank Processor</h1>
+    <p class="sub">Analyses a Kasane Teto UTAU voicebank locally &mdash; no upload, no server.</p>
+
+    <div
+      id="drop-zone"
+      :class="{ 'drag-over': dragging }"
+      @dragover.prevent="dragging = true"
+      @dragleave.prevent="dragging = false"
+      @drop.prevent="onDrop($event)"
+      @click="$refs.fileInput.click()"
+    >
+      <p>Drop voicebank <strong>.zip</strong> here</p>
+      <p>or click to browse</p>
+      <input type="file" accept=".zip" x-ref="fileInput" @change="onFile($event)">
+    </div>
+
+    <template x-if="state === 'analysing'">
+      <div class="progress">
+        <span x-text="`Analysing phoneme ${current} / ${total}...`"></span>
+        <div class="progress-bar-wrap">
+          <div class="progress-bar" :style="`width: ${total ? (current/total*100) : 0}%`"></div>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="state === 'loading'">
+      <div class="progress">Loading voicebank&hellip;</div>
+    </template>
+
+    <template x-if="state === 'done'">
+      <div class="done" x-text="doneMsg"></div>
+    </template>
+
+    <template x-if="state === 'error'">
+      <div class="error" x-text="errorMsg"></div>
+    </template>
+  </div>
+
+  <script type="module">
+    import { parseOto, stableRegion } from './js/oto_parser.js';
+    import { packBin, validateBin }   from './js/bin_packer.js';
+
+    const SAMPLE_RATE = 22050;
+    const FFT_SIZE    = 1024;
+    const BINS        = 513;
+    const MAX_FRAMES  = 10;
+
+    /* ------------------------------------------------------------------ */
+    /* WASM memory helpers                                                  */
+    /* ------------------------------------------------------------------ */
+    function allocF64(Module, n) {
+      const ptr = Module._malloc(n * 8);
+      return { ptr, get arr() { return new Float64Array(Module.HEAPF64.buffer, ptr, n); } };
+    }
+    function freePtr(Module, ptr) { Module._free(ptr); }
+
+    /* ------------------------------------------------------------------ */
+    /* Audio helpers                                                        */
+    /* ------------------------------------------------------------------ */
+    async function decodeAndResample(arrayBuffer) {
+      const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+      let decoded;
+      try {
+        decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      } finally {
+        await ctx.close();
+      }
+      if (decoded.sampleRate === SAMPLE_RATE && decoded.numberOfChannels === 1) {
+        return decoded.getChannelData(0);
+      }
+      /* Resample via OfflineAudioContext */
+      const duration = decoded.length / decoded.sampleRate;
+      const targetLen = Math.ceil(duration * SAMPLE_RATE);
+      const offline = new OfflineAudioContext(1, targetLen, SAMPLE_RATE);
+      const src = offline.createBufferSource();
+      /* Downmix to mono: create a mono buffer by averaging channels */
+      const mono = offline.createBuffer(1, decoded.length, decoded.sampleRate);
+      const monoData = mono.getChannelData(0);
+      const chCount = decoded.numberOfChannels;
+      for (let ch = 0; ch < chCount; ch++) {
+        const chData = decoded.getChannelData(ch);
+        for (let i = 0; i < decoded.length; i++) monoData[i] += chData[i] / chCount;
+      }
+      src.buffer = mono;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      return rendered.getChannelData(0);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* WORLD analysis for one phoneme                                       */
+    /* ------------------------------------------------------------------ */
+    function analysePhoneme(Module, pcmSlice) {
+      const pcmLen = pcmSlice.length;
+      if (pcmLen === 0) return null;
+
+      /* Estimate max frames */
+      const maxFrames = Module._teto_get_frame_count(pcmLen, SAMPLE_RATE);
+      const usedMax   = Math.max(1, maxFrames);
+
+      const pcmAlloc  = allocF64(Module, pcmLen);
+      const f0Alloc   = allocF64(Module, usedMax);
+      const tAlloc    = allocF64(Module, usedMax);
+      const spAlloc   = allocF64(Module, usedMax * BINS);
+      const apAlloc   = allocF64(Module, usedMax * BINS);
+
+      /* Copy PCM (Float32) → WASM heap (Float64) */
+      const heapPcm = pcmAlloc.arr;
+      for (let i = 0; i < pcmLen; i++) heapPcm[i] = pcmSlice[i];
+
+      const frameCount = Module._teto_analyse(
+        pcmAlloc.ptr, pcmLen, SAMPLE_RATE, FFT_SIZE,
+        f0Alloc.ptr, tAlloc.ptr, usedMax,
+        spAlloc.ptr, apAlloc.ptr
+      );
+
+      let sp = null, ap = null;
+      if (frameCount > 0) {
+        /* Re-read views (memory may have grown) */
+        const spFlat = new Float64Array(Module.HEAPF64.buffer, spAlloc.ptr, frameCount * BINS);
+        const apFlat = new Float64Array(Module.HEAPF64.buffer, apAlloc.ptr, frameCount * BINS);
+
+        sp = [];
+        ap = [];
+        for (let f = 0; f < frameCount; f++) {
+          sp.push(new Float64Array(spFlat.buffer, spFlat.byteOffset + f * BINS * 8, BINS));
+          ap.push(new Float64Array(apFlat.buffer, apFlat.byteOffset + f * BINS * 8, BINS));
+        }
+        /* Clone before freeing */
+        sp = sp.map(a => new Float64Array(a));
+        ap = ap.map(a => new Float64Array(a));
+      }
+
+      freePtr(Module, pcmAlloc.ptr);
+      freePtr(Module, f0Alloc.ptr);
+      freePtr(Module, tAlloc.ptr);
+      freePtr(Module, spAlloc.ptr);
+      freePtr(Module, apAlloc.ptr);
+
+      return frameCount > 0 ? { sp, ap } : null;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* VCV detection heuristic                                              */
+    /* ------------------------------------------------------------------ */
+    function detectVoicebankType(aliases) {
+      const withUnderscore = aliases.filter(a => a.includes('_')).length;
+      return withUnderscore / aliases.length > 0.10 ? 1 : 0;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Alpine app                                                           */
+    /* ------------------------------------------------------------------ */
+    window.app = function() {
+      return {
+        state:    'idle',   /* idle | loading | analysing | done | error */
+        dragging: false,
+        current:  0,
+        total:    0,
+        errorMsg: '',
+        doneMsg:  '',
+        _Module:  null,
+
+        async init() {
+          try {
+            this._Module = await WorldModule();
+          } catch (e) {
+            this.state    = 'error';
+            this.errorMsg = `Failed to load WORLD WASM: ${e.message}`;
+          }
+        },
+
+        onDrop(ev) {
+          this.dragging = false;
+          const file = ev.dataTransfer.files[0];
+          if (file) this.process(file);
+        },
+
+        onFile(ev) {
+          const file = ev.target.files[0];
+          if (file) this.process(file);
+        },
+
+        async process(file) {
+          if (!this._Module) {
+            this.state    = 'error';
+            this.errorMsg = 'WORLD WASM not ready yet — please wait a moment and try again.';
+            return;
+          }
+          this.state    = 'loading';
+          this.errorMsg = '';
+          this.doneMsg  = '';
+
+          try {
+            /* 1. Unpack ZIP */
+            const zip = await JSZip.loadAsync(file);
+
+            /* 2. Find and merge all oto.ini files */
+            const otoFiles = Object.keys(zip.files).filter(
+              p => p.toLowerCase().endsWith('oto.ini')
+            );
+            if (otoFiles.length === 0) throw new Error('No oto.ini found in ZIP.');
+
+            const allEntries = [];
+            for (const otoPath of otoFiles) {
+              const text = await zip.files[otoPath].async('string');
+              const dir  = otoPath.includes('/') ? otoPath.slice(0, otoPath.lastIndexOf('/') + 1) : '';
+              const parsed = parseOto(text).map(e => ({ ...e, _dir: dir }));
+              allEntries.push(...parsed);
+            }
+
+            /* 3. Deduplicate by alias (first occurrence wins) */
+            const seen    = new Set();
+            const entries = [];
+            for (const e of allEntries) {
+              if (!seen.has(e.alias)) { seen.add(e.alias); entries.push(e); }
+            }
+
+            /* 4. Detect voicebank type */
+            const vbType = detectVoicebankType(entries.map(e => e.alias));
+
+            /* 5. Analyse each phoneme */
+            this.state   = 'analysing';
+            this.total   = entries.length;
+            this.current = 0;
+
+            const phonemes = [];
+            const audioCtxCache = {};  /* cache decoded WAVs by path */
+
+            for (const entry of entries) {
+              this.current++;
+
+              /* Resolve WAV path in ZIP */
+              const wavName = entry.file;
+              const dirPath = entry._dir;
+              const candidates = [
+                dirPath + wavName,
+                wavName,
+              ];
+              let wavBuffer = null;
+              for (const c of candidates) {
+                if (zip.files[c]) {
+                  wavBuffer = await zip.files[c].async('arraybuffer');
+                  break;
+                }
+                /* Case-insensitive fallback */
+                const key = Object.keys(zip.files).find(
+                  k => k.toLowerCase() === c.toLowerCase()
+                );
+                if (key) {
+                  wavBuffer = await zip.files[key].async('arraybuffer');
+                  break;
+                }
+              }
+
+              if (!wavBuffer) {
+                console.warn(`Skipping ${entry.alias}: WAV not found (${wavName})`);
+                await new Promise(r => setTimeout(r));
+                continue;
+              }
+
+              let pcmFull;
+              const wavKey = dirPath + wavName;
+              if (audioCtxCache[wavKey]) {
+                pcmFull = audioCtxCache[wavKey];
+              } else {
+                pcmFull = await decodeAndResample(wavBuffer);
+                audioCtxCache[wavKey] = pcmFull;
+              }
+
+              /* Extract stable region */
+              const [startSample, endSample] = stableRegion(entry, SAMPLE_RATE);
+              const s = Math.max(0, Math.min(startSample, pcmFull.length));
+              const e2 = Math.max(s + 1, Math.min(endSample, pcmFull.length));
+              const pcmSlice = pcmFull.slice(s, e2);
+
+              const result = analysePhoneme(this._Module, pcmSlice);
+              if (result) {
+                phonemes.push({ alias: entry.alias, sp: result.sp, ap: result.ap });
+              } else {
+                console.warn(`WORLD returned no frames for ${entry.alias}`);
+              }
+
+              /* Yield to keep UI responsive */
+              await new Promise(r => setTimeout(r));
+            }
+
+            if (phonemes.length === 0) throw new Error('No phonemes could be analysed.');
+
+            /* 6. Pack */
+            const binBuf = packBin(phonemes, vbType);
+
+            /* 7. Validate */
+            const check = validateBin(binBuf);
+            if (!check.ok) throw new Error(`Validation failed: ${check.error}`);
+
+            /* 8. Download */
+            const blob = new Blob([binBuf], { type: 'application/octet-stream' });
+            const url  = URL.createObjectURL(blob);
+            const a    = document.createElement('a');
+            a.href     = url;
+            a.download = 'teto.bin';
+            a.click();
+            URL.revokeObjectURL(url);
+
+            this.state   = 'done';
+            this.doneMsg = `Done! ${phonemes.length} phonemes packed into teto.bin (${(binBuf.byteLength / 1024).toFixed(1)} KB). Type: ${vbType === 0 ? 'CV' : 'VCV'}.`;
+
+          } catch (err) {
+            this.state    = 'error';
+            this.errorMsg = `Error: ${err.message}`;
+            console.error(err);
+          }
+        },
+      };
+    };
+  </script>
+</body>
+</html>
