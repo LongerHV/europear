@@ -1,10 +1,10 @@
 // world_bridge.cpp
 #include <emscripten.h>
-#include "World/src/harvest.h"
-#include "World/src/cheaptrick.h"
-#include "World/src/d4c.h"
-#include "World/src/stonemask.h"
-#include "World/src/common.h"
+#include "world/harvest.h"
+#include "world/cheaptrick.h"
+#include "world/d4c.h"
+#include "world/stonemask.h"
+#include "world/common.h"
 #include <cstdlib>
 #include <cstring>
 

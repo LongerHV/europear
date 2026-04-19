@@ -14,7 +14,7 @@ set(WORLD_SRC
 
 add_executable(world_wasm ${WORLD_SRC})
 
-target_include_directories(world_wasm PRIVATE World/src)
+target_include_directories(world_wasm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/World/src)
 
 set_target_properties(world_wasm PROPERTIES
     LINK_FLAGS "\
